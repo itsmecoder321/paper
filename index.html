@@ -38,13 +38,23 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   <div class="bar"><i id="vbar" style="width:0"></i></div>
   <p id="vmsg"></p>
   <canvas id="vcanvas" hidden></canvas>
-  <div class="row"><button class="ghost" id="vreset">Clear and start over</button><button class="ghost" id="vmake">Make your own</button></div>
+  <div class="row"><button id="vscan">Scan the rest with camera</button><button class="ghost" id="vreset">Clear and start over</button><button class="ghost" id="vmake">Make your own</button></div>
+</section>
+
+<section id="scanner" class="card" hidden>
+  <h2>Sweep the camera over the codes</h2>
+  <p>Hold the phone 20–30 cm away and move slowly across the sheet. Several codes are read at once where the browser supports it.</p>
+  <video id="cam" playsinline muted style="width:100%;border-radius:6px;background:#000"></video>
+  <div class="bar"><i id="sbar" style="width:0"></i></div>
+  <span class="stat" id="sstat">Starting camera…</span>
+  <div class="row"><button class="ghost" id="sstop">Stop</button></div>
 </section>
 
 <div id="maker" class="noprint" style="display:grid;gap:20px">
   <header style="display:grid;gap:8px">
     <h1>PaperPlay QR</h1>
     <p>Pack a small picture or a few seconds of video into printed QR codes. Scan them with any phone camera and the media rebuilds and plays in the browser. Nothing is uploaded; the pixels live inside the codes.</p>
+    <div class="row"><button class="ghost" id="mscan">Scan a sheet of codes</button></div>
   </header>
 
   <section class="card">
@@ -75,6 +85,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
@@ -143,15 +154,23 @@ async function play(u,canvas){
   const draw=()=>{ctx.drawImage(imgs[i],0,0);i=(i+1)%imgs.length};draw();
   if(type===1&&imgs.length>1)timer=setInterval(draw,1000/fps);
 }
-function readHash(){
-  const m=location.hash.match(/^#q([a-z0-9]{4})\.(\d+)\.(\d+)\.([A-Za-z0-9_-]+)$/);if(!m)return;
+const mem={};
+function addPiece(text){
+  const m=String(text).match(/#q([a-z0-9]{4})\.(\d+)\.(\d+)\.([A-Za-z0-9_-]+)$/);if(!m)return null;
   const[,id,k,n,p]=m,key='pp-'+id;
-  let saved={};try{saved=JSON.parse(store.get(key)||'{}')}catch(e){}
-  saved[k]=p;store.set(key,JSON.stringify(saved));
+  let saved=mem[key];if(!saved){saved={};try{saved=JSON.parse(store.get(key)||'{}')}catch(e){}mem[key]=saved}
+  if(!(k in saved)){saved[k]=p;store.set(key,JSON.stringify(saved))}
+  return{id,key,saved,total:+n};
+}
+function readHash(){
+  const r=addPiece(location.hash);if(r)render(r);
+}
+function render({key,saved,total}){
+  const n=total;
   const have=Object.keys(saved).length,total=+n;
   $('maker').hidden=true;$('viewer').hidden=false;
   $('vbar').style.width=(100*have/total)+'%';
-  $('vreset').onclick=()=>{store.del(key);location.hash='';location.reload()};
+  $('vreset').onclick=()=>{store.del(key);delete mem[key];location.hash='';location.reload()};
   $('vmake').onclick=()=>{location.href=location.href.split('#')[0]};
   if(have<total){
     const missing=[...Array(total).keys()].filter(i=>!(i in saved)).map(i=>i+1);
@@ -159,9 +178,48 @@ function readHash(){
     $('vmsg').textContent=`Scan the remaining codes: ${missing.join(', ')}.`;
     return;
   }
-  $('vtitle').textContent='Playing';$('vmsg').textContent='';
+  $('vtitle').textContent='Playing';$('vmsg').textContent='';$('vscan').hidden=true;stopScan();
   let s='';for(let i=0;i<total;i++)s+=saved[i];
   play(unb64u(s),$('vcanvas'));
 }
 window.addEventListener('hashchange',readHash);readHash();
+
+/* ---------- camera scanner ---------- */
+let stream,scanning=false,current=null;
+const detector=('BarcodeDetector' in window)?new BarcodeDetector({formats:['qr_code']}):null;
+const grab=document.createElement('canvas'),gctx=grab.getContext('2d',{willReadFrequently:true});
+async function startScan(){
+  $('scanner').hidden=false;$('scanner').scrollIntoView({behavior:'smooth'});
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
+  }catch(e){$('sstat').textContent='Camera blocked. Allow camera access for this site, or open the page from its hosted address (https).';return}
+  const v=$('cam');v.srcObject=stream;await v.play();scanning=true;
+  $('sstat').textContent=detector?'Looking for codes (multi-code mode)…':'Looking for codes (one at a time)…';
+  loop();
+}
+function stopScan(){scanning=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('scanner').hidden=true}
+function found(text){
+  const r=addPiece(text);if(!r)return;
+  if(current&&current.key!==r.key)return; // stick to the first item seen
+  current=r;const have=Object.keys(r.saved).length;
+  $('sbar').style.width=(100*have/r.total)+'%';
+  $('sstat').innerHTML=`<b>${have}</b> of <b>${r.total}</b> codes collected`;
+  if(have>=r.total)render(r);
+}
+async function loop(){
+  if(!scanning)return;
+  const v=$('cam');
+  try{
+    if(detector){(await detector.detect(v)).forEach(c=>found(c.rawValue))}
+    else if(window.jsQR&&v.videoWidth){
+      grab.width=v.videoWidth;grab.height=v.videoHeight;gctx.drawImage(v,0,0);
+      const c=jsQR(gctx.getImageData(0,0,grab.width,grab.height).data,grab.width,grab.height,{inversionAttempts:'dontInvert'});
+      if(c)found(c.data);
+    }
+  }catch(e){}
+  requestAnimationFrame(loop);
+}
+$('mscan').onclick=()=>{current=null;startScan()};
+$('vscan').onclick=()=>startScan();
+$('sstop').onclick=stopScan;
 </script>
