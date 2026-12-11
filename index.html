@@ -50,7 +50,15 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   <video id="cam" playsinline muted style="width:100%;border-radius:6px;background:#000"></video>
   <div class="bar"><i id="sbar" style="width:0"></i></div>
   <span class="stat" id="sstat"></span>
-  <div class="row"><button class="ghost" id="sstop">Stop</button></div>
+  <div class="row"><button class="ghost" id="sstop">Stop</button>
+    <label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:.9rem"><input type="checkbox" id="scolor"> Color codes</label></div>
+</section>
+
+<section class="card noprint" id="photo">
+  <h2>Read codes from a photo</h2>
+  <p>Take a sharp photo of the printed sheet (or several) and choose it here. Works for normal and color codes, and is the most reliable way to read color codes.</p>
+  <input type="file" id="pfile" accept="image/*" multiple>
+  <span class="stat" id="pstat"></span>
 </section>
 
 <div id="maker" class="noprint" style="display:grid;gap:20px">
@@ -70,6 +78,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
       <label>Video seconds<input type="number" id="secs" value="3" min="1" max="15" step="0.5"></label>
       <label>Chars per code<input type="number" id="chunk" value="1100" min="200" max="2600" step="100"></label>
     </div>
+    <label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:.9rem"><input type="checkbox" id="color"> Color codes: 3× data per code. Print in color; scan only with this page's scanner.</label>
     <label class="grow">Viewer address (where this page is hosted)<input type="url" id="base"></label>
     <div class="row"><button id="go">Make codes</button><span class="stat" id="stat"></span></div>
   </section>
@@ -132,17 +141,42 @@ $('go').onclick=async()=>{
   const parts=[];for(let i=0;i<data.length;i+=size)parts.push(data.slice(i,i+size));
   const base=$('base').value.trim();
   const sheet=$('sheet');sheet.innerHTML='';
-  parts.forEach((p,i)=>{
-    const qr=qrcode(0,'L');qr.addData(`${base}#q${id}.${i}.${parts.length}.${p}`,'Byte');qr.make();
+  const texts=parts.map((p,i)=>`${base}#q${id}.${i}.${parts.length}.${p}`);
+  const sheetCount=$('color').checked?Math.ceil(texts.length/3):texts.length;
+  if($('color').checked){
+    for(let g=0;g<sheetCount;g++){
+      const trio=texts.slice(g*3,g*3+3);while(trio.length<3)trio.push(trio[0]); // pad with a repeat; scanner ignores repeats
+      const d=document.createElement('div');d.className='qr';
+      d.innerHTML=`<img alt="Color code ${g+1} of ${sheetCount}" src="${colorQR(trio)}"><span>${g+1} / ${sheetCount} · color</span>`;
+      sheet.appendChild(d);
+    }
+  }else texts.forEach((t,i)=>{
+    const qr=qrcode(0,'L');qr.addData(t,'Byte');qr.make();
     const d=document.createElement('div');d.className='qr';
     d.innerHTML=`<img alt="QR code ${i+1} of ${parts.length}" src="${qr.createDataURL(4,2)}"><span>${i+1} / ${parts.length}</span>`;
     sheet.appendChild(d);
   });
   $('out').hidden=false;
-  $('stat').innerHTML=`<b>${(bytes.length/1024).toFixed(1)} KB</b> → <b>${parts.length}</b> code${parts.length>1?'s':''}`+(parts.length>12?' <span class="warn">· lots of codes; lower width, quality, fps or seconds</span>':'');
+  $('stat').innerHTML=`<b>${(bytes.length/1024).toFixed(1)} KB</b> → <b>${sheetCount}</b> ${$('color').checked?'color ':''}code${sheetCount>1?'s':''}`+(sheetCount>12?' <span class="warn">· lots of codes; lower width, quality, fps or seconds</span>':'');
   $('preview').hidden=false;play(bytes,$('pcanvas'));
 };
 $('print').onclick=()=>window.print();
+
+/* Color code: three QR codes of equal size, one per color channel.
+   A module dark in channel k removes that light: red channel → cyan ink, green → magenta, blue → yellow. */
+function colorQR(trio){
+  let type=0;
+  const qs=trio.map(t=>{const q=qrcode(0,'L');q.addData(t,'Byte');q.make();return q});
+  const n=Math.max(...qs.map(q=>q.getModuleCount()));type=(n-17)/4;
+  const same=trio.map(t=>{const q=qrcode(type,'L');q.addData(t,'Byte');q.make();return q});
+  const cell=4,quiet=4,size=(n+quiet*2)*cell,c=document.createElement('canvas');c.width=c.height=size;
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,size,size);
+  for(let r=0;r<n;r++)for(let col=0;col<n;col++){
+    const R=same[0].isDark(r,col)?0:255,G=same[1].isDark(r,col)?0:255,B=same[2].isDark(r,col)?0:255;
+    if(R+G+B<765){x.fillStyle=`rgb(${R},${G},${B})`;x.fillRect((col+quiet)*cell,(r+quiet)*cell,cell,cell)}
+  }
+  return c.toDataURL('image/png');
+}
 if(window.self!==window.top)$('print').hidden=true;
 
 /* ---------- decoding / playback ---------- */
@@ -263,10 +297,53 @@ async function loop(){
         const c=jsQR(gctx.getImageData(0,0,grab.width,grab.height).data,grab.width,grab.height,{inversionAttempts:'dontInvert'});
         if(c)found(c.data);
       }
+      if($('scolor').checked)readChannels(v,v.videoWidth,v.videoHeight,960).forEach(found);
     }catch(e){detector=null} // detector failed on this device: fall back to jsQR next frame
   }
   if(scanning)setTimeout(()=>requestAnimationFrame(loop),detector?60:30);
 }
+/* Split a frame into its red, green and blue layers and read a QR code from each. */
+function readChannels(src,w,h,maxW){
+  if(!window.jsQR)return[];
+  const s=Math.min(1,maxW/w),W=Math.round(w*s),H=Math.round(h*s);
+  grab.width=W;grab.height=H;gctx.drawImage(src,0,0,W,H);
+  const img=gctx.getImageData(0,0,W,H).data,out=[],buf=new Uint8ClampedArray(img.length);
+  for(let ch=0;ch<3;ch++){
+    for(let i=0;i<img.length;i+=4){const v=img[i+ch];buf[i]=buf[i+1]=buf[i+2]=v;buf[i+3]=255}
+    const c=jsQR(buf,W,H,{inversionAttempts:'dontInvert'});if(c)out.push(c.data);
+  }
+  return out;
+}
+/* Photos: try the whole image, then overlapping tiles, so a sheet with many codes is read in one go. */
+$('pfile').onchange=async e=>{
+  const files=[...e.target.files];if(!files.length)return;
+  if(!current)seen=new Set();
+  let reads=0;
+  for(const f of files){
+    $('pstat').textContent=`Reading ${f.name}…`;
+    const im=new Image();im.src=URL.createObjectURL(f);await im.decode();
+    const W=im.naturalWidth,H=im.naturalHeight,texts=[];
+    const det=await pickDetector();
+    if(det){try{(await det.detect(im)).forEach(c=>texts.push(c.rawValue))}catch(e){}}
+    // tiles: grid sized so each tile likely holds one or two codes
+    for(const n of [1,2,3,4]){
+      const tw=W/n,th=H/n;
+      for(let ty=0;ty<n*2-1;ty++)for(let tx=0;tx<n*2-1;tx++){
+        const sx=tx*tw/2,sy=ty*th/2,t=document.createElement('canvas');
+        const sc=Math.min(1,1200/tw);t.width=Math.round(tw*sc);t.height=Math.round(th*sc);
+        t.getContext('2d').drawImage(im,sx,sy,tw,th,0,0,t.width,t.height);
+        const d=t.getContext('2d').getImageData(0,0,t.width,t.height);
+        const c=window.jsQR&&jsQR(d.data,t.width,t.height,{inversionAttempts:'dontInvert'});if(c)texts.push(c.data);
+        readChannels(t,t.width,t.height,1200).forEach(x=>texts.push(x));
+        await new Promise(r=>setTimeout(r));
+      }
+    }
+    reads+=new Set(texts).size;
+    texts.forEach(found);
+  }
+  $('pstat').textContent=current?`${Object.keys(current.saved).length} of ${current.total} pieces collected from ${files.length} photo(s).`:'No PaperPlay codes found. Try a sharper, closer photo with even light.';
+  if(current&&Object.keys(current.saved).length<current.total){$('scanner').hidden=true;$('viewer').hidden=false;render(current)}
+};
 $('mscan').onclick=()=>{current=null;seen=new Set();startScan()};
 $('vscan').onclick=()=>{const r=addPiece(location.hash);if(r)current=r;startScan()};
 $('sstop').onclick=()=>stopScan();
