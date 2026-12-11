@@ -169,8 +169,7 @@ function readHash(){
   const r=addPiece(location.hash);if(r)render(r);
 }
 function render({key,saved,total}){
-  const n=total;
-  const have=Object.keys(saved).length,total=+n;
+  const have=Object.keys(saved).length;
   $('maker').hidden=true;$('viewer').hidden=false;
   $('vbar').style.width=(100*have/total)+'%';
   $('vreset').onclick=()=>{store.del(key);delete mem[key];location.hash='';location.reload()};
