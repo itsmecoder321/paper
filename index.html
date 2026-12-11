@@ -155,7 +155,7 @@ $('go').onclick=async()=>{
   }else texts.forEach((t,i)=>{
     const qr=qrcode(0,'L');qr.addData(t,'Byte');qr.make();
     const d=document.createElement('div');d.className='qr';
-    d.innerHTML=`<img alt="QR code ${i+1} of ${parts.length}" src="${qr.createDataURL(4,2)}"><span>${i+1} / ${parts.length}</span>`;
+    d.innerHTML=`<img alt="QR code ${i+1} of ${parts.length}" src="${qr.createDataURL(4,16)}"><span>${i+1} / ${parts.length}</span>`;
     sheet.appendChild(d);
   });
   $('out').hidden=false;
@@ -331,15 +331,51 @@ function readChannels(src,w,h,maxW){
   }
   return out;
 }
+/* Turn a pdf.js image object into a canvas with a white quiet zone around it. */
+function imageToCanvas(img){
+  if(!img)return null;
+  const w=img.width,h=img.height,pad=Math.round(Math.max(w,h)*0.08)+8;
+  const c=document.createElement('canvas');c.width=w+pad*2;c.height=h+pad*2;
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+  if(img.bitmap){x.drawImage(img.bitmap,pad,pad)}
+  else if(img.data){
+    const id=x.createImageData(w,h),d=id.data,s=img.data;
+    if(img.kind===3){d.set(s.subarray(0,d.length))}
+    else if(img.kind===2){for(let p=0,q=0;q<d.length;p+=3,q+=4){d[q]=s[p];d[q+1]=s[p+1];d[q+2]=s[p+2];d[q+3]=255}}
+    else{ // 1 bit per pixel grayscale
+      const row=(w+7)>>3;
+      for(let yy=0;yy<h;yy++)for(let xx=0;xx<w;xx++){const v=(s[yy*row+(xx>>3)]>>(7-(xx&7)))&1?255:0,q=(yy*w+xx)*4;d[q]=d[q+1]=d[q+2]=v;d[q+3]=255}
+    }
+    // flatten transparency onto white
+    for(let q=0;q<d.length;q+=4)if(d[q+3]<255){const a=d[q+3]/255;d[q]=d[q]*a+255*(1-a);d[q+1]=d[q+1]*a+255*(1-a);d[q+2]=d[q+2]*a+255*(1-a);d[q+3]=255}
+    x.putImageData(id,pad,pad);
+  }else return null;
+  c.single=true;return c;
+}
 /* A photo becomes one canvas; a PDF becomes one sharp canvas per page. */
 async function toImages(f){
   if(f.type==='application/pdf'||/\.pdf$/i.test(f.name)){
     if(!window.pdfjsLib){$('pstat').textContent='PDF reader did not load. Check your connection and reload.';return[]}
     pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-    const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise,out=[];
+    const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isOffscreenCanvasSupported:false}).promise,out=[];
+    // 1) PDFs made by this tool: take each embedded code image as-is (exact pixels).
+    for(let i=1;i<=pdf.numPages;i++){
+      $('pstat').textContent=`Extracting codes from page ${i} of ${pdf.numPages}…`;
+      const pg=await pdf.getPage(i),ops=await pg.getOperatorList();
+      for(let j=0;j<ops.fnArray.length;j++){
+        if(ops.fnArray[j]!==pdfjsLib.OPS.paintImageXObject)continue;
+        try{
+          const name=ops.argsArray[j][0];
+          const img=await new Promise(r=>pg.objs.has(name)?r(pg.objs.get(name)):pg.objs.get(name,r));
+          const c=imageToCanvas(img);if(c)out.push(c);
+        }catch(e){}
+      }
+    }
+    if(out.length)return out;
+    // 2) Scanned or other PDFs: render each page sharply and search it.
     for(let i=1;i<=pdf.numPages;i++){
       $('pstat').textContent=`Opening page ${i} of ${pdf.numPages}…`;
-      const pg=await pdf.getPage(i),vp=pg.getViewport({scale:3}),c=document.createElement('canvas');
+      const pg=await pdf.getPage(i),vp=pg.getViewport({scale:5}),c=document.createElement('canvas');
       c.width=vp.width;c.height=vp.height;const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
       await pg.render({canvasContext:x,viewport:vp}).promise;out.push(c);
     }
@@ -361,7 +397,7 @@ $('pfile').onchange=async e=>{
     const det=await pickDetector();
     if(det){try{(await det.detect(im)).forEach(c=>texts.push(c.rawValue))}catch(e){}}
     // tiles: grid sized so each tile likely holds one or two codes
-    for(const n of [1,2,3,4]){
+    for(const n of (im.single?[1]:[1,2,3,4])){
       const tw=W/n,th=H/n;
       for(let ty=0;ty<n*2-1;ty++)for(let tx=0;tx<n*2-1;tx++){
         const sx=tx*tw/2,sy=ty*th/2,t=document.createElement('canvas');
