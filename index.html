@@ -1,3 +1,5 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PaperPlay QR</title>
 <meta name="claude:search" content="A tool that packs a small image or a short video clip into one or more QR codes you can print. Scanning the codes with a phone camera opens a viewer that rebuilds the picture or plays the clip as a flipbook, with no upload server. Similar to photo QR or video QR generators, but the media lives inside the codes.">
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -8,7 +10,8 @@
 --display:"Space Grotesk",system-ui,sans-serif;--body:Inter,system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1513;--panel:#18201d;--fg:#e4ece8;--muted:#93a39d;--line:#2a3531;--accent:#4fd1a5;--warn:#f0a64a;color-scheme:dark}}
 :root[data-theme="dark"]{--bg:#0f1513;--panel:#18201d;--fg:#e4ece8;--muted:#93a39d;--line:#2a3531;--accent:#4fd1a5;--warn:#f0a64a;color-scheme:dark}
-body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:24px 48px}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 var(--body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:24px 48px}
 main{max-width:760px;margin:0 auto;display:grid;gap:20px}
 h1{font:700 2rem/1.1 var(--display);margin:0;text-wrap:balance}
 h2{font:600 1.1rem var(--display);margin:0}
@@ -46,7 +49,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   <p>Hold the phone 20–30 cm away and move slowly across the sheet. Several codes are read at once where the browser supports it.</p>
   <video id="cam" playsinline muted style="width:100%;border-radius:6px;background:#000"></video>
   <div class="bar"><i id="sbar" style="width:0"></i></div>
-  <span class="stat" id="sstat">Starting camera…</span>
+  <span class="stat" id="sstat"></span>
   <div class="row"><button class="ghost" id="sstop">Stop</button></div>
 </section>
 
