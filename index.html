@@ -55,9 +55,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 </section>
 
 <section class="card noprint" id="photo">
-  <h2>Read codes from a photo</h2>
-  <p>Take a sharp photo of the printed sheet (or several) and choose it here. Works for normal and color codes, and is the most reliable way to read color codes.</p>
-  <input type="file" id="pfile" accept="image/*" multiple>
+  <h2>Read codes from a PDF or photo</h2>
+  <p>Choose the PDF this tool made, or sharp photos of the printed sheets. Every code is read automatically and the image or video plays. Works for normal and color codes.</p>
+  <input type="file" id="pfile" accept="image/*,application/pdf,.pdf" multiple>
   <span class="stat" id="pstat"></span>
 </section>
 
@@ -90,7 +90,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 </div>
 
 <section class="card" id="out" hidden>
-  <div class="row noprint"><h2 class="grow">3. Print these codes</h2><button id="print">Print sheet</button></div>
+  <div class="row noprint"><h2 class="grow">3. Print these codes</h2><button id="pdf">Download PDF</button><button class="ghost" id="print">Print sheet</button></div>
   <p class="noprint">With several codes, scan them in any order. The viewer keeps the pieces and plays the media after the last one.</p>
   <div id="sheet"></div>
 </section>
@@ -98,6 +98,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
@@ -161,6 +163,21 @@ $('go').onclick=async()=>{
   $('preview').hidden=false;play(bytes,$('pcanvas'));
 };
 $('print').onclick=()=>window.print();
+
+/* PDF of the code sheet: A4, 3 codes per row, numbered. */
+$('pdf').onclick=async()=>{
+  if(!window.jspdf){alert('PDF library did not load. Check your connection and reload.');return}
+  const doc=new jspdf.jsPDF({unit:'mm',format:'a4'}),imgs=[...document.querySelectorAll('#sheet .qr img')];
+  const M=12,cols=3,gap=6,cell=(210-2*M-gap*(cols-1))/cols,rowH=cell+8,perPage=cols*Math.floor((297-2*M-8)/rowH);
+  imgs.forEach((im,i)=>{
+    const k=i%perPage;if(i&&!k)doc.addPage();
+    if(!k){doc.setFontSize(9);doc.text(`PaperPlay QR · ${imgs.length} code${imgs.length>1?'s':''} · page ${Math.floor(i/perPage)+1}`,M,M-4)}
+    const x=M+(k%cols)*(cell+gap),y=M+Math.floor(k/cols)*rowH;
+    doc.addImage(im.src,'PNG',x,y,cell,cell,undefined,'NONE');
+    doc.setFontSize(8);doc.text(im.nextElementSibling.textContent,x+cell/2,y+cell+4,{align:'center'});
+  });
+  doc.save('paperplay-codes.pdf');
+};
 
 /* Color code: three QR codes of equal size, one per color channel.
    A module dark in channel k removes that light: red channel → cyan ink, green → magenta, blue → yellow. */
@@ -314,6 +331,24 @@ function readChannels(src,w,h,maxW){
   }
   return out;
 }
+/* A photo becomes one canvas; a PDF becomes one sharp canvas per page. */
+async function toImages(f){
+  if(f.type==='application/pdf'||/\.pdf$/i.test(f.name)){
+    if(!window.pdfjsLib){$('pstat').textContent='PDF reader did not load. Check your connection and reload.';return[]}
+    pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise,out=[];
+    for(let i=1;i<=pdf.numPages;i++){
+      $('pstat').textContent=`Opening page ${i} of ${pdf.numPages}…`;
+      const pg=await pdf.getPage(i),vp=pg.getViewport({scale:3}),c=document.createElement('canvas');
+      c.width=vp.width;c.height=vp.height;const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+      await pg.render({canvasContext:x,viewport:vp}).promise;out.push(c);
+    }
+    return out;
+  }
+  const im=new Image();im.src=URL.createObjectURL(f);await im.decode();
+  const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);
+  return[c];
+}
 /* Photos: try the whole image, then overlapping tiles, so a sheet with many codes is read in one go. */
 $('pfile').onchange=async e=>{
   const files=[...e.target.files];if(!files.length)return;
@@ -321,8 +356,8 @@ $('pfile').onchange=async e=>{
   let reads=0;
   for(const f of files){
     $('pstat').textContent=`Reading ${f.name}…`;
-    const im=new Image();im.src=URL.createObjectURL(f);await im.decode();
-    const W=im.naturalWidth,H=im.naturalHeight,texts=[];
+    for(const im of await toImages(f)){
+    const W=im.width,H=im.height,texts=[];
     const det=await pickDetector();
     if(det){try{(await det.detect(im)).forEach(c=>texts.push(c.rawValue))}catch(e){}}
     // tiles: grid sized so each tile likely holds one or two codes
@@ -340,6 +375,7 @@ $('pfile').onchange=async e=>{
     }
     reads+=new Set(texts).size;
     texts.forEach(found);
+    }
   }
   $('pstat').textContent=current?`${Object.keys(current.saved).length} of ${current.total} pieces collected from ${files.length} photo(s).`:'No PaperPlay codes found. Try a sharper, closer photo with even light.';
   if(current&&Object.keys(current.saved).length<current.total){$('scanner').hidden=true;$('viewer').hidden=false;render(current)}
