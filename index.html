@@ -185,41 +185,87 @@ function render({key,saved,total}){
 window.addEventListener('hashchange',readHash);readHash();
 
 /* ---------- camera scanner ---------- */
-let stream,scanning=false,current=null;
-const detector=('BarcodeDetector' in window)?new BarcodeDetector({formats:['qr_code']}):null;
+let stream=null,scanning=false,current=null,detector=null,seen=new Set();
 const grab=document.createElement('canvas'),gctx=grab.getContext('2d',{willReadFrequently:true});
-async function startScan(){
-  $('scanner').hidden=false;$('scanner').scrollIntoView({behavior:'smooth'});
+const say=t=>{$('sstat').innerHTML=t};
+const withTimeout=(p,ms,msg)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error(msg)),ms))]);
+
+// Use the fast multi-code detector only if it really supports QR here; otherwise jsQR.
+async function pickDetector(){
   try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
-  }catch(e){$('sstat').textContent='Camera blocked. Allow camera access for this site, or open the page from its hosted address (https).';return}
-  const v=$('cam');v.srcObject=stream;await v.play();scanning=true;
-  $('sstat').textContent=detector?'Looking for codes (multi-code mode)…':'Looking for codes (one at a time)…';
+    if('BarcodeDetector' in window){
+      const f=await BarcodeDetector.getSupportedFormats();
+      if(f.includes('qr_code'))return new BarcodeDetector({formats:['qr_code']});
+    }
+  }catch(e){}
+  return null;
+}
+async function startScan(){
+  if(scanning)return;
+  $('scanner').hidden=false;$('scanner').scrollIntoView({behavior:'smooth'});
+  say('Starting camera…');
+  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
+    say('<span class="warn">Camera is not available on this page. Open it from its https address (your GitHub Pages link), not as a file or inside the Claude preview.</span>');return;
+  }
+  try{
+    stream=await withTimeout(navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}}),15000,'timeout');
+    const v=$('cam');v.srcObject=stream;
+    await withTimeout(new Promise(r=>{if(v.readyState>=2)r();else v.onloadedmetadata=r}),8000,'timeout');
+    await v.play().catch(()=>{});
+  }catch(e){
+    stopScan(true);
+    say(e.message==='timeout'
+      ?'<span class="warn">The camera did not start. Check that this site may use the camera (browser address bar → site settings), close other apps using the camera, and tap Scan again.</span>'
+      :'<span class="warn">Camera access was refused. Allow camera access for this site in your browser settings, then tap Scan again.</span>');
+    return;
+  }
+  detector=await pickDetector();
+  scanning=true;
+  if(current)report(current);else say(detector?'Looking for codes (several at once)…':'Looking for codes (one at a time)…');
   loop();
 }
-function stopScan(){scanning=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('scanner').hidden=true}
-function found(text){
-  const r=addPiece(text);if(!r)return;
-  if(current&&current.key!==r.key)return; // stick to the first item seen
-  current=r;const have=Object.keys(r.saved).length;
+function stopScan(keepPanel){
+  scanning=false;
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;$('cam').srcObject=null;
+  if(!keepPanel)$('scanner').hidden=true;
+}
+function report(r){
+  const have=Object.keys(r.saved).length;
   $('sbar').style.width=(100*have/r.total)+'%';
-  $('sstat').innerHTML=`<b>${have}</b> of <b>${r.total}</b> codes collected`;
-  if(have>=r.total)render(r);
+  const left=r.total-have;
+  say(`<b>${have}</b> of <b>${r.total}</b> collected`+(left&&left<=10?` · still missing: ${[...Array(r.total).keys()].filter(i=>!(i in r.saved)).map(i=>i+1).join(', ')}`:''));
+}
+function found(text){
+  if(seen.has(text))return;            // same code read again in a later frame: ignore silently
+  seen.add(text);
+  const m=String(text).match(/#q([a-z0-9]{4})\./);if(!m)return;
+  if(current&&current.id!==m[1])return; // a code from a different picture: skip
+  const before=current?Object.keys(current.saved).length:0;
+  const r=addPiece(text);if(!r)return;
+  current=r;
+  if(Object.keys(r.saved).length>before){try{navigator.vibrate&&navigator.vibrate(30)}catch(e){}}
+  report(r);
+  if(Object.keys(r.saved).length>=r.total){scanning=false;setTimeout(()=>render(r),250)}
 }
 async function loop(){
   if(!scanning)return;
   const v=$('cam');
-  try{
-    if(detector){(await detector.detect(v)).forEach(c=>found(c.rawValue))}
-    else if(window.jsQR&&v.videoWidth){
-      grab.width=v.videoWidth;grab.height=v.videoHeight;gctx.drawImage(v,0,0);
-      const c=jsQR(gctx.getImageData(0,0,grab.width,grab.height).data,grab.width,grab.height,{inversionAttempts:'dontInvert'});
-      if(c)found(c.data);
-    }
-  }catch(e){}
-  requestAnimationFrame(loop);
+  if(v.videoWidth){
+    try{
+      if(detector){(await detector.detect(v)).forEach(c=>found(c.rawValue))}
+      else if(window.jsQR){
+        const s=Math.min(1,960/v.videoWidth);
+        grab.width=Math.round(v.videoWidth*s);grab.height=Math.round(v.videoHeight*s);
+        gctx.drawImage(v,0,0,grab.width,grab.height);
+        const c=jsQR(gctx.getImageData(0,0,grab.width,grab.height).data,grab.width,grab.height,{inversionAttempts:'dontInvert'});
+        if(c)found(c.data);
+      }
+    }catch(e){detector=null} // detector failed on this device: fall back to jsQR next frame
+  }
+  if(scanning)setTimeout(()=>requestAnimationFrame(loop),detector?60:30);
 }
-$('mscan').onclick=()=>{current=null;startScan()};
-$('vscan').onclick=()=>startScan();
-$('sstop').onclick=stopScan;
+$('mscan').onclick=()=>{current=null;seen=new Set();startScan()};
+$('vscan').onclick=()=>{const r=addPiece(location.hash);if(r)current=r;startScan()};
+$('sstop').onclick=()=>stopScan();
 </script>
