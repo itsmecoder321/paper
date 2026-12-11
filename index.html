@@ -1,0 +1,167 @@
+<title>PaperPlay QR</title>
+<meta name="claude:search" content="A tool that packs a small image or a short video clip into one or more QR codes you can print. Scanning the codes with a phone camera opens a viewer that rebuilds the picture or plays the clip as a flipbook, with no upload server. Similar to photo QR or video QR generators, but the media lives inside the codes.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono&display=swap">
+<style>
+/* Layout: one narrow work column; controls card, then the printable code sheet */
+:root{--bg:#f3f5f4;--panel:#fff;--fg:#14201c;--muted:#5b6b65;--line:#d5ddda;--accent:#0f7a5c;--warn:#a35a00;
+--display:"Space Grotesk",system-ui,sans-serif;--body:Inter,system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1513;--panel:#18201d;--fg:#e4ece8;--muted:#93a39d;--line:#2a3531;--accent:#4fd1a5;--warn:#f0a64a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1513;--panel:#18201d;--fg:#e4ece8;--muted:#93a39d;--line:#2a3531;--accent:#4fd1a5;--warn:#f0a64a;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:24px 48px}
+main{max-width:760px;margin:0 auto;display:grid;gap:20px}
+h1{font:700 2rem/1.1 var(--display);margin:0;text-wrap:balance}
+h2{font:600 1.1rem var(--display);margin:0}
+p{margin:0;color:var(--muted);max-width:65ch}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;display:grid;gap:14px}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:end}
+label{display:grid;gap:4px;font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+input[type=number],input[type=url]{font:14px var(--mono);padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);width:6.5em}
+input[type=url]{width:100%;min-width:0}
+.grow{flex:1 1 260px;min-width:0}
+button{font:600 14px var(--body);padding:9px 16px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:var(--panel);cursor:pointer}
+button.ghost{background:transparent;color:var(--accent)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.stat{font:13px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+.stat b{color:var(--fg)}.warn{color:var(--warn)}
+#sheet{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px}
+.qr{background:#fff;color:#000;border:1px solid var(--line);border-radius:8px;padding:10px;display:grid;gap:6px;justify-items:center;font:12px var(--mono)}
+.qr img{width:100%;image-rendering:pixelated}
+#preview canvas,#viewer canvas{width:min(100%,360px);image-rendering:pixelated;border-radius:6px;background:#000}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
+@media print{body{background:#fff}.noprint{display:none!important}#sheet{grid-template-columns:repeat(3,1fr)}.qr{break-inside:avoid;border:1px dashed #999}}
+</style>
+
+<main>
+<section id="viewer" class="card" hidden>
+  <h2 id="vtitle">Rebuilding media…</h2>
+  <div class="bar"><i id="vbar" style="width:0"></i></div>
+  <p id="vmsg"></p>
+  <canvas id="vcanvas" hidden></canvas>
+  <div class="row"><button class="ghost" id="vreset">Clear and start over</button><button class="ghost" id="vmake">Make your own</button></div>
+</section>
+
+<div id="maker" class="noprint" style="display:grid;gap:20px">
+  <header style="display:grid;gap:8px">
+    <h1>PaperPlay QR</h1>
+    <p>Pack a small picture or a few seconds of video into printed QR codes. Scan them with any phone camera and the media rebuilds and plays in the browser. Nothing is uploaded; the pixels live inside the codes.</p>
+  </header>
+
+  <section class="card">
+    <h2>1. Choose a photo or video</h2>
+    <input type="file" id="file" accept="image/*,video/*">
+    <div class="row">
+      <label>Width px<input type="number" id="w" value="96" min="16" max="320"></label>
+      <label>Quality %<input type="number" id="q" value="45" min="5" max="95"></label>
+      <label>Video fps<input type="number" id="fps" value="4" min="1" max="12"></label>
+      <label>Video seconds<input type="number" id="secs" value="3" min="1" max="15" step="0.5"></label>
+      <label>Chars per code<input type="number" id="chunk" value="1100" min="200" max="2600" step="100"></label>
+    </div>
+    <label class="grow">Viewer address (where this page is hosted)<input type="url" id="base"></label>
+    <div class="row"><button id="go">Make codes</button><span class="stat" id="stat"></span></div>
+  </section>
+
+  <section class="card" id="preview" hidden>
+    <h2>2. Preview of what scanners will see</h2>
+    <canvas id="pcanvas"></canvas>
+  </section>
+</div>
+
+<section class="card" id="out" hidden>
+  <div class="row noprint"><h2 class="grow">3. Print these codes</h2><button id="print">Print sheet</button></div>
+  <p class="noprint">With several codes, scan them in any order. The viewer keeps the pieces and plays the media after the last one.</p>
+  <div id="sheet"></div>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
+const b64u=u8=>{let s='';for(let i=0;i<u8.length;i+=8192)s+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
+const unb64u=s=>{s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u};
+
+/* ---------- encoding ---------- */
+function encodeCanvas(c,q){return new Promise(r=>c.toBlob(b=>b.arrayBuffer().then(a=>r(new Uint8Array(a))),'image/webp',q))}
+async function frameFrom(src,w,q){
+  const sw=src.videoWidth||src.naturalWidth,sh=src.videoHeight||src.naturalHeight;
+  const c=document.createElement('canvas');c.width=w;c.height=Math.max(1,Math.round(w*sh/sw));
+  c.getContext('2d').drawImage(src,0,0,c.width,c.height);
+  return encodeCanvas(c,q);
+}
+// Binary layout: [type 0=image 1=video][fps] then frames, each [len hi][len lo][bytes]
+function pack(type,fps,frames){
+  const total=2+frames.reduce((a,f)=>a+2+f.length,0),u=new Uint8Array(total);
+  u[0]=type;u[1]=fps;let o=2;
+  for(const f of frames){u[o++]=f.length>>8;u[o++]=f.length&255;u.set(f,o);o+=f.length}
+  return u;
+}
+function seek(v,t){return new Promise(r=>{v.onseeked=()=>r();v.currentTime=t})}
+
+$('base').value=location.href.split('#')[0];
+$('go').onclick=async()=>{
+  const f=$('file').files[0];if(!f){$('stat').textContent='Choose a file first.';return}
+  const w=+$('w').value,q=$('q').value/100,url=URL.createObjectURL(f);
+  $('stat').textContent='Encoding…';
+  let bytes;
+  if(f.type.startsWith('video')){
+    const v=document.createElement('video');v.muted=true;v.src=url;v.preload='auto';
+    await new Promise(r=>v.onloadeddata=r);
+    const fps=+$('fps').value,n=Math.max(1,Math.floor(Math.min(v.duration,+$('secs').value)*fps)),fr=[];
+    for(let i=0;i<n;i++){await seek(v,i/fps);fr.push(await frameFrom(v,w,q));$('stat').textContent=`Frame ${i+1}/${n}`}
+    bytes=pack(1,fps,fr);
+  }else{
+    const im=new Image();im.src=url;await im.decode();
+    bytes=pack(0,0,[await frameFrom(im,w,q)]);
+  }
+  const data=b64u(bytes),size=+$('chunk').value,id=Math.random().toString(36).slice(2,6);
+  const parts=[];for(let i=0;i<data.length;i+=size)parts.push(data.slice(i,i+size));
+  const base=$('base').value.trim();
+  const sheet=$('sheet');sheet.innerHTML='';
+  parts.forEach((p,i)=>{
+    const qr=qrcode(0,'L');qr.addData(`${base}#q${id}.${i}.${parts.length}.${p}`,'Byte');qr.make();
+    const d=document.createElement('div');d.className='qr';
+    d.innerHTML=`<img alt="QR code ${i+1} of ${parts.length}" src="${qr.createDataURL(4,2)}"><span>${i+1} / ${parts.length}</span>`;
+    sheet.appendChild(d);
+  });
+  $('out').hidden=false;
+  $('stat').innerHTML=`<b>${(bytes.length/1024).toFixed(1)} KB</b> → <b>${parts.length}</b> code${parts.length>1?'s':''}`+(parts.length>12?' <span class="warn">· lots of codes; lower width, quality, fps or seconds</span>':'');
+  $('preview').hidden=false;play(bytes,$('pcanvas'));
+};
+$('print').onclick=()=>window.print();
+if(window.self!==window.top)$('print').hidden=true;
+
+/* ---------- decoding / playback ---------- */
+let timer;
+async function play(u,canvas){
+  clearInterval(timer);
+  const type=u[0],fps=u[1]||1,imgs=[];let o=2;
+  while(o<u.length){const len=(u[o]<<8)|u[o+1];o+=2;
+    const im=new Image();im.src=URL.createObjectURL(new Blob([u.subarray(o,o+len)],{type:'image/webp'}));await im.decode();imgs.push(im);o+=len}
+  canvas.width=imgs[0].naturalWidth;canvas.height=imgs[0].naturalHeight;canvas.hidden=false;
+  const ctx=canvas.getContext('2d');let i=0;
+  const draw=()=>{ctx.drawImage(imgs[i],0,0);i=(i+1)%imgs.length};draw();
+  if(type===1&&imgs.length>1)timer=setInterval(draw,1000/fps);
+}
+function readHash(){
+  const m=location.hash.match(/^#q([a-z0-9]{4})\.(\d+)\.(\d+)\.([A-Za-z0-9_-]+)$/);if(!m)return;
+  const[,id,k,n,p]=m,key='pp-'+id;
+  let saved={};try{saved=JSON.parse(store.get(key)||'{}')}catch(e){}
+  saved[k]=p;store.set(key,JSON.stringify(saved));
+  const have=Object.keys(saved).length,total=+n;
+  $('maker').hidden=true;$('viewer').hidden=false;
+  $('vbar').style.width=(100*have/total)+'%';
+  $('vreset').onclick=()=>{store.del(key);location.hash='';location.reload()};
+  $('vmake').onclick=()=>{location.href=location.href.split('#')[0]};
+  if(have<total){
+    const missing=[...Array(total).keys()].filter(i=>!(i in saved)).map(i=>i+1);
+    $('vtitle').textContent=`Code ${have} of ${total} collected`;
+    $('vmsg').textContent=`Scan the remaining codes: ${missing.join(', ')}.`;
+    return;
+  }
+  $('vtitle').textContent='Playing';$('vmsg').textContent='';
+  let s='';for(let i=0;i<total;i++)s+=saved[i];
+  play(unb64u(s),$('vcanvas'));
+}
+window.addEventListener('hashchange',readHash);readHash();
+</script>
